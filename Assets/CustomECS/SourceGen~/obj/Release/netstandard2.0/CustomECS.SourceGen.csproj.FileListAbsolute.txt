@@ -1,0 +1,10 @@
+D:\UnityProject\WanderBurg\Assets\CustomECS\SourceGen~\bin\Release\netstandard2.0\CustomECS.SourceGen.deps.json
+D:\UnityProject\WanderBurg\Assets\CustomECS\SourceGen~\bin\Release\netstandard2.0\CustomECS.SourceGen.dll
+D:\UnityProject\WanderBurg\Assets\CustomECS\SourceGen~\bin\Release\netstandard2.0\CustomECS.SourceGen.pdb
+D:\UnityProject\WanderBurg\Assets\CustomECS\SourceGen~\obj\Release\netstandard2.0\CustomECS.SourceGen.csproj.AssemblyReference.cache
+D:\UnityProject\WanderBurg\Assets\CustomECS\SourceGen~\obj\Release\netstandard2.0\CustomECS.SourceGen.GeneratedMSBuildEditorConfig.editorconfig
+D:\UnityProject\WanderBurg\Assets\CustomECS\SourceGen~\obj\Release\netstandard2.0\CustomECS.SourceGen.AssemblyInfoInputs.cache
+D:\UnityProject\WanderBurg\Assets\CustomECS\SourceGen~\obj\Release\netstandard2.0\CustomECS.SourceGen.AssemblyInfo.cs
+D:\UnityProject\WanderBurg\Assets\CustomECS\SourceGen~\obj\Release\netstandard2.0\CustomECS.SourceGen.csproj.CoreCompileInputs.cache
+D:\UnityProject\WanderBurg\Assets\CustomECS\SourceGen~\obj\Release\netstandard2.0\CustomECS.SourceGen.dll
+D:\UnityProject\WanderBurg\Assets\CustomECS\SourceGen~\obj\Release\netstandard2.0\CustomECS.SourceGen.pdb

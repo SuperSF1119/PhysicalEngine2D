@@ -1,0 +1,186 @@
+---
+description: C# 高性能编程中避免 CPU Cache Bank 碰撞与 Set 碰撞的编码原则
+globs: "**/*.cs"
+alwaysApply: false
+---
+
+# Cache 碰撞避免原则
+
+核心立场：**结构体大小可以占满 64B Cache Line**，碰撞风险不在结构体本身，而在**访问模式**。
+重点防御：同一循环内跨多个独立数组/多个不连续下标的遍历模式。
+
+---
+
+## 一、结构体设计（S1–S4）
+
+- **S1 占满 Cache Line 是好的**：将热字段紧凑排列到 ≤ 64B，一次加载即可命中所有所需数据。64B 恰好对齐 Cache Line 没有问题
+
+```csharp
+// ✅ 48B，一条 Cache Line 搞定所有热数据
+[StructLayout(LayoutKind.Sequential)]
+struct BodyMotion { FVector2 pos; FP rot; FVector2 vel; FP angVel; }
+```
+
+- **S2 冷热分离**：将每帧必访问的热字段和偶尔访问的冷字段拆成两个结构体，热路径不会拉入无关数据
+
+```csharp
+[StructLayout(LayoutKind.Sequential)]
+struct BodyHot { FVector2 pos; FP rot; FVector2 vel; FP angVel; }   // 热：每帧每迭代
+struct BodyCold { int userData; BodyFlags flags; FP mass; FP inertia; } // 冷：偶尔访问
+```
+
+- **S3 显式布局**：`[StructLayout(LayoutKind.Sequential)]` 确保字段顺序和内存布局可预测
+- **S4 Hybrid SoA（Mini-AoS）**：对于需要同时访问的 2–3 个标量，打包为小结构体后做 SoA 存储，减少独立数组数量
+
+```csharp
+// ✅ 3 个速度分量打包为一个 24B 结构体，用单数组存储
+[StructLayout(LayoutKind.Sequential)]
+struct Vel3 { long vx, vy, angV; }
+NativeArray<Vel3> velocities; // 只有 1 个数组 → 不存在跨数组 Set 碰撞
+```
+
+---
+
+## 二、访问模式（核心防线）（L1–L6）
+
+Set 碰撞的根源是**多个地址映射到同一 Cache Set 并互相驱逐**。关键数字：
+
+> L1 参数: 32KB, **4-way**, 64B line → **128 Sets** → Critical Stride = **8192B**
+> 两个地址差 = 8192B 的整数倍 → 必定映射到同一 Set
+> **4 路意味着每个 Set 仅能同时容纳 4 条缓存行，碰撞阈值极低**
+
+- **L1 禁止同一循环体内跨多个独立数组遍历同一下标**：这是 Set 碰撞的第一大来源。4-way 下只要 5 个地址映射到同一 Set 就开始驱逐
+
+```csharp
+// ❌ 同循环用索引访问 4 个独立数组 → 4-way 打满, 加 result[i] 就溢出
+for (int i = 0; i < n; i++)
+    result[i] = posX[i] + posY[i] + velX[i] + velY[i];
+
+// ✅ 方案A：合并为结构体数组 + 指针步进遍历
+struct PosVel { long px, py, vx, vy; }
+PosVel* p = (PosVel*)GetPtr(data);
+long*   r = (long*)GetPtr(result);
+PosVel* end = p + n;
+for (; p < end; p++, r++)
+    *r = p->px + p->py + p->vx + p->vy;
+
+// ✅ 方案B：多数组拆多趟，每趟指针步进（每趟 ≤ 2 个源数组）
+long* pX = GetPtr(posX), *pY = GetPtr(posY), *pT = GetPtr(temp);
+for (long* e = pX + n; pX < e; pX++, pY++, pT++) *pT = *pX + *pY;
+long* pT2 = GetPtr(temp), *pVx = GetPtr(velX), *pVy = GetPtr(velY), *pR = GetPtr(result);
+for (long* e = pT2 + n; pT2 < e; pT2++, pVx++, pVy++, pR++) *pR = *pT2 + *pVx + *pVy;
+```
+
+- **L2 同时活跃的独立数组数 ≤ Way 数（4）**：4-way 下同一循环访问超过 4 个独立数组的同下标就必然溢出 Set。**严格控制在 ≤ 3 个**（留 1 路给写回/预取）
+
+- **L3 顺序遍历 + 指针步进**：对单数组做线性连续遍历是最安全的模式。**使用指针步进代替 `array[i]` 索引**——消除逐元素的边界检查开销，且指针自增天然保持顺序连续访问，对硬件预取器最友好
+
+```csharp
+// ❌ array[i] 索引：每次访问隐含边界检查 + 基址+偏移计算
+for (int i = 0; i < n; i++) Process(bodies[i]);
+
+// ✅ 指针步进：零边界检查，自增天然顺序访问
+BodyMotion* ptr = (BodyMotion*)NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(bodies);
+BodyMotion* end = ptr + n;
+for (; ptr < end; ptr++) Process(*ptr);
+
+// ✅ 多数组场景同样用指针步进，减少索引计算并保持连续访问
+long* pVx = (long*)NativeArrayUnsafeUtility.GetUnsafePtr(velX);
+long* pVy = (long*)NativeArrayUnsafeUtility.GetUnsafePtr(velY);
+long* pEnd = pVx + n;
+for (; pVx < pEnd; pVx++, pVy++)
+    *pVx += *pVy;
+```
+
+- **L4 避免 2^N 跳跃步长**：步长 × 元素大小 = Critical Stride（8192B）时，每次跳跃都命中同一 Set
+
+```csharp
+// ❌ stride=1024, 元素8B → 1024*8=8192 = Critical Stride → 全碰撞
+for (int i = 0; i < n; i++) Process(data[i * 1024]);
+
+// ✅ 用质数步长或重组为连续访问
+for (int i = 0; i < n; i++) Process(data[i * 1021]);
+```
+
+- **L5 循环分块（Tiling）**：当工作集 > L1 (32KB) 时，将循环分块使每块数据 fit L1
+
+```csharp
+const int TILE = 64;
+for (int t = 0; t < count; t += TILE)
+    for (int i = t; i < Math.Min(t + TILE, count); i++)
+        Process(data[i]);
+```
+
+- **L6 内层走最内维度**：多维遍历时内层循环必须走内存连续的维度
+
+```csharp
+// ❌ 内层走行(非连续维度) → 步长 = 列数 × 元素大小
+for (int col = 0; col < W; col++)
+    for (int row = 0; row < H; row++)
+        Process(matrix[row, col]);
+
+// ✅ 内层走列(连续维度)
+for (int row = 0; row < H; row++)
+    for (int col = 0; col < W; col++)
+        Process(matrix[row, col]);
+```
+
+---
+
+## 三、内存分配（A1–A3）
+
+- **A1 质数/奇数容量**：数组容量用质数或奇数代替 2^N，使多数组即使连续分配也不会 Set 对齐
+
+```csharp
+int capacity = 1021; // 质数, 而非 1024
+```
+
+- **A2 64B 对齐**：`UnsafeUtility.Malloc(size, 64, allocator)` 确保首元素对齐 Cache Line
+- **A3 交错合并多列**：将 SoA 多列合并为单个交错数组，根源上消除多数组 Set 碰撞
+
+```csharp
+// ❌ 3 个独立数组
+NativeArray<long> vx, vy, angV;
+
+// ✅ 交错存储在单数组中
+NativeArray<long> vel; // [vx0,vy0,angV0, vx1,vy1,angV1, ...]
+// vx[i] = vel[i*3+0], vy[i] = vel[i*3+1], angV[i] = vel[i*3+2]
+```
+
+---
+
+## 四、SIMD（V1–V4）
+
+- **V1 Lane 连续存储**：4-wide 的 4 个 lane 在内存紧邻 `[lane0,lane1,lane2,lane3]`
+
+```csharp
+struct SimdBlock { long n0,n1,n2,n3; long t0,t1,t2,t3; } // 64B 连续
+```
+
+- **V2 避免 Bank 碰撞步长**：gather 地址间隔 ≠ Bank数 × 粒度（128B/256B）
+
+```csharp
+// ❌ 间隔 128B → 同 Bank
+v0=data[i]; v1=data[i+16]; v2=data[i+32]; v3=data[i+48];
+
+// ✅ 连续读取
+v0=data[base]; v1=data[base+1]; v2=data[base+2]; v3=data[base+3];
+```
+
+- **V3 AoS↔SoA 集中转换**：scatter/gather 在循环外批量完成，循环内只做连续访问
+- **V4 stackalloc 临时缓冲**：SIMD 临时数据用 `stackalloc` 在栈上分配
+
+---
+
+## 快速判断表
+
+| 模式 | 风险 | 解法 |
+|------|------|------|
+| 使用 `array[i]` 索引遍历 | **边界检查开销 + 基址重算** | 改用指针步进 `ptr++` |
+| 同一循环访问 ≥4 个独立数组的 `[i]` | **Set 溢出（4-way）** | 合并为结构体数组 或 拆为多趟 |
+| 同时活跃独立数组 > 3 个 | **4-way 无安全余量** | 严格 ≤ 3 个 |
+| 数组容量恰好 2^N | **Set 对齐** | 改用质数容量 |
+| 步长 × 元素大小 = 8192B | **Set 碰撞** | 质数步长 或 连续化 |
+| SIMD gather 间隔 128/256B | **Bank 碰撞** | 连续布局 |
+| 工作集 > 32KB | **容量缺失** | 循环分块 |
+| 内层循环走非连续维 | **步长碰撞** | 交换循环顺序 |

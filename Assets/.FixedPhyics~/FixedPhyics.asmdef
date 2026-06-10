@@ -1,0 +1,21 @@
+{
+	"name": "FixedPhyics",
+	"references": [
+		"Unity.Burst",
+		"Unity.Collections",
+		"Unity.Mathematics",
+		"Unity.Entities",
+		"Unity.Transforms"
+	],
+	"optionalUnityReferences": [],
+	"includePlatforms": [],
+	"excludePlatforms": [],
+	"allowUnsafeCode": true,
+	"versionDefines": [
+		{
+			"name": "com.unity.entities",
+			"expression": "1.0.0",
+			"define": "FIXEDBOX2D_ECS"
+		}
+	]
+}

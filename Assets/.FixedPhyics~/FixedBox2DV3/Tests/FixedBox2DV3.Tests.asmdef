@@ -1,0 +1,28 @@
+{
+    "name": "FixedBox2DV3.Tests",
+    "rootNamespace": "FixedBox2DV3.Tests",
+    "references": [
+        "FixedBox2DV3",
+        "CustomECS",
+        "Unity.Burst",
+        "Unity.Collections",
+        "Unity.Mathematics",
+        "Unity.Entities",
+        "Unity.Transforms"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": true,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": ["ENABLE_FIXEDBOX2DV3"],
+    "versionDefines": [
+        {
+            "name": "com.unity.entities",
+            "expression": "1.0.0",
+            "define": "FIXEDBOX2D_ECS"
+        }
+    ],
+    "noEngineReferences": false
+}

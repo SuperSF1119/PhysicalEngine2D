@@ -1,0 +1,11 @@
+﻿<Solution>
+  <Project Path="CustomECS.Physics.csproj" />
+  <Project Path="CustomECS.Physics.Tests.csproj" />
+  <Project Path="CustomECS.Bridge.csproj" />
+  <Project Path="CustomECS.Physics.Debug.Editor.csproj" />
+  <Project Path="CustomECS.csproj" />
+  <Project Path="CustomECS.Physics.Debug.csproj" />
+  <Project Path="CustomECS.Physics.PlayModeTests.csproj" />
+  <Project Path="Assembly-CSharp.csproj" />
+  <Project Path="CustomECS.StressTest.csproj" />
+</Solution>

@@ -1,0 +1,25 @@
+{
+    "name": "CustomECS.Physics.Tests",
+    "rootNamespace": "CustomECS.Physics.Tests",
+    "references": [
+        "CustomECS",
+        "CustomECS.Physics",
+        "Unity.Burst",
+        "Unity.Collections",
+        "Unity.Mathematics"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": true,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ],
+    "noEngineReferences": false
+}

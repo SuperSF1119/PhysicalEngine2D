@@ -1,0 +1,26 @@
+{
+    "name": "CustomECS.Physics.PlayModeTests",
+    "rootNamespace": "CustomECS.Physics.PlayModeTests",
+    "references": [
+        "CustomECS",
+        "CustomECS.Physics",
+        "CustomECS.Physics.Debug",
+        "Unity.Burst",
+        "Unity.Collections",
+        "Unity.Mathematics"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": true,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS"
+    ],
+    "versionDefines": [],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ],
+    "noEngineReferences": false
+}

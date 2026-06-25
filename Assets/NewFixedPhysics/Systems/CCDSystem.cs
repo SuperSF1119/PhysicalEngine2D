@@ -41,7 +41,7 @@ namespace CustomECS.Physics
     /// </summary>
     public static unsafe class CCDSystem
     {
-        public static string ss => "CCDSystem";
+
         /// <summary>
         /// 每个 bullet body 的最大候选碰撞体数量。超限截断, 保证 CCD 开销可控。
         /// <para>功能: 限制单 bullet 的 BroadPhase 查询结果, 防止极端场景 TOI 计算量爆炸。</para>

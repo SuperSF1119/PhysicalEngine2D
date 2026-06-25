@@ -17,6 +17,7 @@ using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
+using Unity.Profiling;
 
 namespace CustomECS.Physics
 {
@@ -27,7 +28,7 @@ namespace CustomECS.Physics
     /// <para>CC 对 → CollideCirclesBatch4 (FPW4/FVec2W4 SIMD), 其他 → ProcessPairScalar (标量 CollideFromBuffer)。</para>
     /// <para>对应文档: Docs/Modules/M02/NarrowPhaseJob.md</para>
     /// </summary>
-    [BurstCompile]
+    [BurstCompile(CompileSynchronously = true)]
     public unsafe struct NarrowPhasePerCellJob : IJobParallelFor
     {
         // ─── 输入: per-Cell NarrowPhase 缓冲区 ───
@@ -78,6 +79,9 @@ namespace CustomECS.Physics
         /// <summary>Sensor 标志位常量 (ShapeFlags 中的 bit 位置)</summary>
         public const byte SENSOR_FLAG = 0x01;
 
+
+        static readonly ProfilerMarker s_MyCustomMarker = new ProfilerMarker("NarrowPhase.DDTreeProcessSegmentBatch4");
+           static readonly ProfilerMarker s_MyDSCustomMarker = new ProfilerMarker("NarrowPhase.DSTreeProcessSegmentBatch4");
         /// <summary>
         /// 执行单个 Cell 的窄相碰撞检测。
         /// <para>DD/DS 段各自调用 ProcessSegmentBatch4 以 4 对步长批处理。</para>
@@ -97,16 +101,26 @@ namespace CustomECS.Physics
             if (pairCount > 0)
             {
 
-            // DD 段: Dynamic-Dynamic (4-wide 批处理)
-            ProcessSegmentBatch4(ref buf, ref contactOutput, ref sensorOutput,
-                                 buf.DDPairA, buf.DDPairB, buf.DDPairCount, PairType.DD);
-
-            // DS 段: Dynamic-Static (4-wide 批处理)
-            ProcessSegmentBatch4(ref buf, ref contactOutput, ref sensorOutput,
-                                 buf.DSPairA, buf.DSPairB, buf.DSPairCount, PairType.DS);
+            //using (s_MyCustomMarker.Auto())
+            {   
+                s_MyCustomMarker.Begin();
+                // DD 段: Dynamic-Dynamic (4-wide 批处理)
+                ProcessSegmentBatch4(ref buf, ref contactOutput, ref sensorOutput,
+                                     buf.DDPairA, buf.DDPairB, buf.DDPairCount, PairType.DD);
+                s_MyCustomMarker.End();
             }
+            //using (s_MyDSCustomMarker.Auto())
+            {
+                s_MyDSCustomMarker.Begin();
+                // DS 段: Dynamic-Static (4-wide 批处理)
+                ProcessSegmentBatch4(ref buf, ref contactOutput, ref sensorOutput,
+                                     buf.DSPairA, buf.DSPairB, buf.DSPairCount, PairType.DS);
+                s_MyDSCustomMarker.End();
+            }
+            }
+   
 
-            RecordCompletionTrace(cellIndex, pairCount, ref contactOutput, ref sensorOutput);
+            //RecordCompletionTrace(cellIndex, pairCount, ref contactOutput, ref sensorOutput);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -129,11 +143,19 @@ namespace CustomECS.Physics
                 0);
         }
 
+        static readonly ProfilerMarker gatherUshort4AsInt = new ProfilerMarker("NarrowPhase.GatherUshort4AsInt");
+        static readonly ProfilerMarker shouldCollideFullBatch4 = new ProfilerMarker("NarrowPhase.ShouldCollideFullBatch4");
+                
+        static readonly ProfilerMarker applyCustomFilter = new ProfilerMarker("NarrowPhase.ApplyCustomFilter");
+        static readonly ProfilerMarker classifySensor4 = new ProfilerMarker("NarrowPhase.ClassifySensor4");
+        static readonly ProfilerMarker gatherByte4AsInt = new ProfilerMarker("NarrowPhase.GatherByte4AsInt");
+
+        static readonly ProfilerMarker collideCirclesBatch4 = new ProfilerMarker("NarrowPhase.CollideCirclesBatch4");
+        static readonly ProfilerMarker processSensorBatch4 = new ProfilerMarker("NarrowPhase.ProcessSensorBatch4");
+        static readonly ProfilerMarker processPairScalar = new ProfilerMarker("NarrowPhase.ProcessPairScalar");
         // ═══════════════════════════════════════════════════════════════════════
         //  ProcessSegmentBatch4 — DD/DS 段 4-wide 批处理入口
-        // ═══════════════════════════════════════════════════════════════════════
-
-        /// <summary>
+        // ════════════════════════════════════
         /// DD/DS 段 4-wide 批处理。每次加载 4 个候选对, 执行 SIMD 过滤 → 分类 →
         /// 分型碰撞 → 输出。尾部不足 4 对时用 alive mask 屏蔽无效 lane。
         /// <para>功能: Execute 内部, DD/DS 各调用一次。段内零分支 (SIMD mask 屏蔽)。</para>
@@ -145,29 +167,42 @@ namespace CustomECS.Physics
             ushort* pairA, ushort* pairB, int pairCount,
             byte pairType)
         {
+            
             for (int p = 0; p < pairCount; p += 4)
             {
                 int batchSize = math.min(4, pairCount - p);
                 bool4 alive = new bool4(batchSize >= 1, batchSize >= 2,
                                         batchSize >= 3, batchSize >= 4);
-
+                gatherUshort4AsInt.Begin();
                 // ─── Phase 1: SIMD Gather 4 对索引 ───
                 int4 idxA = SimdGatherHelpers.GatherUshort4AsInt(pairA + p, batchSize);
                 int4 idxB = SimdGatherHelpers.GatherUshort4AsInt(pairB + p, batchSize);
+                gatherUshort4AsInt.End();
 
                 // ─── Phase 2: SIMD 4-wide 碰撞过滤 ───
+                shouldCollideFullBatch4.Begin();
                 bool4 passFilter = ShouldCollideFullBatch4(ref buf, idxA, idxB, alive);
+                shouldCollideFullBatch4.End();
                 if (!math.any(passFilter)) continue;
 
+                applyCustomFilter.Begin();
                 // ─── Phase 2b: CustomFilter 标量回调 (M04, FixedFilter 通过后额外检查) ───
                 if (CustomFilterCallback.IsCreated)
                     passFilter = ApplyCustomFilter(ref buf, idxA, idxB, passFilter);
+                applyCustomFilter.End();
                 if (!math.any(passFilter)) continue;
 
                 // ─── Phase 3: SIMD 4-wide Sensor 分类 + ShapeType 加载 ───
+                classifySensor4.Begin();
                 bool4 isSensor = ClassifySensor4(ref buf, idxA, idxB, passFilter);
+                classifySensor4.End();
+                gatherByte4AsInt.Begin();
                 int4 typeA = SimdGatherHelpers.GatherByte4AsInt(buf.ShapeTypes, idxA);
                 int4 typeB = SimdGatherHelpers.GatherByte4AsInt(buf.ShapeTypes, idxB);
+                gatherByte4AsInt.End();
+
+                passFilter = FilterWorldAabbOverlapBatch4(ref buf, idxA, idxB, typeA, typeB, passFilter, MaxGeoSize);
+                if (!math.any(passFilter)) continue;
 
                 bool4 normalPairs = passFilter & !isSensor;
                 bool4 sensorPairs = passFilter & isSensor;
@@ -177,25 +212,30 @@ namespace CustomECS.Physics
                 bool4 ccNormal = isCC & normalPairs;
                 bool4 otherNormal = !isCC & normalPairs;
 
+                collideCirclesBatch4.Begin();
                 if (math.any(ccNormal))
                     ManifoldBatch.CollideCirclesBatch4(
                         ref buf, idxA, idxB, ccNormal, pairType, MaxGeoSize,
                         ref contactOutput);
+                collideCirclesBatch4.End();
 
+                processSensorBatch4.Begin();
                 // ─── Phase 4b: Sensor 对 → 碰撞判定 + 轻量输出 ───
                 if (math.any(sensorPairs))
                     ProcessSensorBatch4(ref buf, ref sensorOutput,
                                         idxA, idxB, typeA, typeB, sensorPairs);
+                processSensorBatch4.End();
 
-                // ─── Phase 4c: 其他碰撞对 → 标量逐对处理 ───
-                for (int i = 0; i < batchSize; i++)
-                {
-                    if (!otherNormal[i]) continue;
-                    ProcessPairScalar(ref buf, ref contactOutput,
-                        idxA[i], idxB[i], (byte)typeA[i], (byte)typeB[i], pairType);
-                }
+                // ─── Phase 4c: 其他碰撞对 → SIMD tight-AABB 早筛 + 标量精确输出 ───
+                processPairScalar.Begin();
+                if (math.any(otherNormal))
+                    ManifoldBatch.CollideOtherBatch4(
+                        ref *DispatchTable, ref buf, idxA, idxB, typeA, typeB,
+                        otherNormal, pairType, MaxGeoSize, ref contactOutput);
+                processPairScalar.End();
             }
         }
+
 
         // ═══════════════════════════════════════════════════════════════════════
         //  ApplyCustomFilter — per-lane 标量自定义过滤回调 (M04)
@@ -302,6 +342,211 @@ namespace CustomECS.Physics
             int4 flagsB = SimdGatherHelpers.GatherByte4AsInt(buf.ShapeFlags, idxB);
             return ((((flagsA | flagsB) & new int4((int)SENSOR_FLAG)) != new int4(0)) & mask);
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool4 FilterWorldAabbOverlapBatch4(
+            ref CellNarrowBuffer buf,
+            int4 idxA, int4 idxB,
+            int4 typeA, int4 typeB,
+            bool4 mask,
+            int maxGeoSize)
+        {
+            if (!math.any(mask)) return mask;
+
+            bool4 validA = GatherLocalAabb4(
+                buf.GeometryBlobs, idxA, typeA, maxGeoSize,
+                out FPW4 localMinXA, out FPW4 localMinYA,
+                out FPW4 localMaxXA, out FPW4 localMaxYA);
+            bool4 validB = GatherLocalAabb4(
+                buf.GeometryBlobs, idxB, typeB, maxGeoSize,
+                out FPW4 localMinXB, out FPW4 localMinYB,
+                out FPW4 localMaxXB, out FPW4 localMaxYB);
+
+            FPW4 posXA = SimdGatherHelpers.GatherFPW4(buf.TransformPosX, idxA);
+            FPW4 posYA = SimdGatherHelpers.GatherFPW4(buf.TransformPosY, idxA);
+            FPW4 rotCA = SimdGatherHelpers.GatherFPW4(buf.TransformRotC, idxA);
+            FPW4 rotSA = SimdGatherHelpers.GatherFPW4(buf.TransformRotS, idxA);
+            FPW4 posXB = SimdGatherHelpers.GatherFPW4(buf.TransformPosX, idxB);
+            FPW4 posYB = SimdGatherHelpers.GatherFPW4(buf.TransformPosY, idxB);
+            FPW4 rotCB = SimdGatherHelpers.GatherFPW4(buf.TransformRotC, idxB);
+            FPW4 rotSB = SimdGatherHelpers.GatherFPW4(buf.TransformRotS, idxB);
+
+            TransformAabb4(
+                posXA, posYA, rotCA, rotSA,
+                localMinXA, localMinYA, localMaxXA, localMaxYA,
+                out FPW4 minXA, out FPW4 minYA, out FPW4 maxXA, out FPW4 maxYA);
+            TransformAabb4(
+                posXB, posYB, rotCB, rotSB,
+                localMinXB, localMinYB, localMaxXB, localMaxYB,
+                out FPW4 minXB, out FPW4 minYB, out FPW4 maxXB, out FPW4 maxYB);
+
+            bool4 separated =
+                ToBool4(FPW4.CmpGt(minXB, maxXA)) |
+                ToBool4(FPW4.CmpGt(minXA, maxXB)) |
+                ToBool4(FPW4.CmpGt(minYB, maxYA)) |
+                ToBool4(FPW4.CmpGt(minYA, maxYB));
+
+            bool4 valid = validA & validB;
+            return mask & ((!valid) | !separated);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool4 GatherLocalAabb4(
+            byte* geometryBlobs,
+            int4 indices,
+            int4 types,
+            int maxGeoSize,
+            out FPW4 minX,
+            out FPW4 minY,
+            out FPW4 maxX,
+            out FPW4 maxY)
+        {
+            bool v0 = TryGetLocalAabb(geometryBlobs, indices.x, types.x, maxGeoSize,
+                out long minX0, out long minY0, out long maxX0, out long maxY0);
+            bool v1 = TryGetLocalAabb(geometryBlobs, indices.y, types.y, maxGeoSize,
+                out long minX1, out long minY1, out long maxX1, out long maxY1);
+            bool v2 = TryGetLocalAabb(geometryBlobs, indices.z, types.z, maxGeoSize,
+                out long minX2, out long minY2, out long maxX2, out long maxY2);
+            bool v3 = TryGetLocalAabb(geometryBlobs, indices.w, types.w, maxGeoSize,
+                out long minX3, out long minY3, out long maxX3, out long maxY3);
+
+            minX = new FPW4(minX0, minX1, minX2, minX3);
+            minY = new FPW4(minY0, minY1, minY2, minY3);
+            maxX = new FPW4(maxX0, maxX1, maxX2, maxX3);
+            maxY = new FPW4(maxY0, maxY1, maxY2, maxY3);
+            return new bool4(v0, v1, v2, v3);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool TryGetLocalAabb(
+            byte* geometryBlobs,
+            int index,
+            int type,
+            int maxGeoSize,
+            out long minX,
+            out long minY,
+            out long maxX,
+            out long maxY)
+        {
+            byte* geo = geometryBlobs + index * maxGeoSize;
+            long* values = (long*)geo;
+            minX = minY = maxX = maxY = 0;
+
+            switch (type)
+            {
+                case (int)ShapeType.Circle:
+                {
+                    long radius = AbsRaw(values[2]);
+                    minX = values[0] - radius;
+                    minY = values[1] - radius;
+                    maxX = values[0] + radius;
+                    maxY = values[1] + radius;
+                    return true;
+                }
+
+                case (int)ShapeType.Capsule:
+                {
+                    long radius = AbsRaw(values[4]);
+                    minX = MinRaw(values[0], values[2]) - radius;
+                    minY = MinRaw(values[1], values[3]) - radius;
+                    maxX = MaxRaw(values[0], values[2]) + radius;
+                    maxY = MaxRaw(values[1], values[3]) + radius;
+                    return true;
+                }
+
+                case (int)ShapeType.Segment:
+                {
+                    minX = MinRaw(values[0], values[2]);
+                    minY = MinRaw(values[1], values[3]);
+                    maxX = MaxRaw(values[0], values[2]);
+                    maxY = MaxRaw(values[1], values[3]);
+                    return true;
+                }
+
+                case (int)ShapeType.Polygon:
+                {
+                    int count = *(int*)(geo + 280);
+                    if (count <= 0 || count > PhysicsConstants.MaxPolygonVertices)
+                        return false;
+
+                    minX = maxX = values[0];
+                    minY = maxY = values[1];
+                    for (int i = 1; i < count; i++)
+                    {
+                        long x = values[i * 2];
+                        long y = values[i * 2 + 1];
+                        minX = MinRaw(minX, x);
+                        minY = MinRaw(minY, y);
+                        maxX = MaxRaw(maxX, x);
+                        maxY = MaxRaw(maxY, y);
+                    }
+
+                    long radius = AbsRaw(*(long*)(geo + 272));
+                    minX -= radius;
+                    minY -= radius;
+                    maxX += radius;
+                    maxY += radius;
+                    return true;
+                }
+
+                case (int)ShapeType.ChainSegment:
+                {
+                    minX = MinRaw(values[2], values[4]);
+                    minY = MinRaw(values[3], values[5]);
+                    maxX = MaxRaw(values[2], values[4]);
+                    maxY = MaxRaw(values[3], values[5]);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void TransformAabb4(
+            in FPW4 posX, in FPW4 posY,
+            in FPW4 rotC, in FPW4 rotS,
+            in FPW4 localMinX, in FPW4 localMinY,
+            in FPW4 localMaxX, in FPW4 localMaxY,
+            out FPW4 minX, out FPW4 minY,
+            out FPW4 maxX, out FPW4 maxY)
+        {
+            TransformPoint4(posX, posY, rotC, rotS, localMinX, localMinY, out FPW4 x00, out FPW4 y00);
+            TransformPoint4(posX, posY, rotC, rotS, localMinX, localMaxY, out FPW4 x01, out FPW4 y01);
+            TransformPoint4(posX, posY, rotC, rotS, localMaxX, localMinY, out FPW4 x10, out FPW4 y10);
+            TransformPoint4(posX, posY, rotC, rotS, localMaxX, localMaxY, out FPW4 x11, out FPW4 y11);
+
+            minX = FPW4.Min(FPW4.Min(x00, x01), FPW4.Min(x10, x11));
+            minY = FPW4.Min(FPW4.Min(y00, y01), FPW4.Min(y10, y11));
+            maxX = FPW4.Max(FPW4.Max(x00, x01), FPW4.Max(x10, x11));
+            maxY = FPW4.Max(FPW4.Max(y00, y01), FPW4.Max(y10, y11));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void TransformPoint4(
+            in FPW4 posX, in FPW4 posY,
+            in FPW4 rotC, in FPW4 rotS,
+            in FPW4 localX, in FPW4 localY,
+            out FPW4 worldX, out FPW4 worldY)
+        {
+            worldX = FPW4.Add(posX, FPW4.Sub(FPW4.Mul(rotC, localX), FPW4.Mul(rotS, localY)));
+            worldY = FPW4.Add(posY, FPW4.Add(FPW4.Mul(rotS, localX), FPW4.Mul(rotC, localY)));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool4 ToBool4(in FPW4 mask)
+        {
+            return new bool4(mask.L0 != 0, mask.L1 != 0, mask.L2 != 0, mask.L3 != 0);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static long MinRaw(long a, long b) => a < b ? a : b;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static long MaxRaw(long a, long b) => a > b ? a : b;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static long AbsRaw(long value) => value < 0 ? -value : value;
 
         // ═══════════════════════════════════════════════════════════════════════
         //  ProcessPairScalar — 标量处理单个非 CC 碰撞对

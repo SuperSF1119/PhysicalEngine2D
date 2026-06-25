@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "workspaceRoot": "d:\\UnityProject\\WanderBurg",
+  "updatedAt": "2026-06-22T07:55:37.025Z",
+  "records": [
+    {
+      "id": "path:bfc314788cd7f7c3",
+      "scope": "path",
+      "identityHash": "bfc314788cd7f7c3",
+      "path": "Assets/CustomECS",
+      "createdAt": "2026-06-22T07:55:37.020Z",
+      "updatedAt": "2026-06-22T07:55:37.020Z",
+      "stale": false
+    }
+  ]
+}

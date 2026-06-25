@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "protocol": "locknode.namedPipe.v1",
+  "active": true,
+  "pipePath": "\\\\.\\pipe\\csharp-locknode-dcecb4d6e137089b-34604",
+  "pipeName": "csharp-locknode-dcecb4d6e137089b-34604",
+  "processId": 34604,
+  "maxRequestBytes": 5242880,
+  "methods": [
+    "ping",
+    "analyzeText",
+    "closeTemporaryDocument",
+    "closeAllTemporaryDocuments"
+  ],
+  "updatedAt": "2026-06-25T06:39:59.298Z"
+}

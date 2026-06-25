@@ -153,6 +153,272 @@ namespace CustomECS.Physics
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void CollideOtherBatch4(
+            ref CollideDispatchTable dispatchTable,
+            ref CellNarrowBuffer buf,
+            int4 idxA, int4 idxB,
+            int4 typeA, int4 typeB,
+            bool4 mask,
+            byte pairType,
+            int maxGeoSize,
+            ref CellContactOutput output)
+        {
+            bool4 candidates = FilterTightAabbBatch4(
+                ref buf, idxA, idxB, typeA, typeB, mask, maxGeoSize);
+            if (!math.any(candidates)) return;
+
+            for (int i = 0; i < 4; i++)
+            {
+                if (!candidates[i]) continue;
+
+                int a = idxA[i];
+                int b = idxB[i];
+                DistanceCache cache = default;
+
+                Manifold manifold = CollideDispatch.CollideFromBuffer(
+                    ref dispatchTable,
+                    (byte)typeA[i], (byte)typeB[i],
+                    buf.GeometryBlobs + a * maxGeoSize,
+                    buf.TransformPosX[a], buf.TransformPosY[a],
+                    buf.TransformRotC[a], buf.TransformRotS[a],
+                    buf.GeometryBlobs + b * maxGeoSize,
+                    buf.TransformPosX[b], buf.TransformPosY[b],
+                    buf.TransformRotC[b], buf.TransformRotS[b],
+                    ref cache);
+
+                if (manifold.PointCount == 0) continue;
+
+                long mixedFriction = FrictionRestitutionMix.MixFriction(
+                    FP.FromRaw(buf.MaterialFriction[a]),
+                    FP.FromRaw(buf.MaterialFriction[b])).RawValue;
+                long mixedRestitution = FrictionRestitutionMix.MixRestitution(
+                    FP.FromRaw(buf.MaterialRestitution[a]),
+                    FP.FromRaw(buf.MaterialRestitution[b])).RawValue;
+
+                output.Add(new ContactCandidate
+                {
+                    PackedShapeIdA   = buf.OrigPackedShapeIds[a],
+                    PackedShapeIdB   = buf.OrigPackedShapeIds[b],
+                    BodyIndexA       = buf.BodyIndices[a],
+                    BodyIndexB       = buf.BodyIndices[b],
+                    Manifold         = manifold,
+                    MixedFriction    = mixedFriction,
+                    MixedRestitution = mixedRestitution,
+                    PairTypeTag      = pairType,
+                    FlagsA           = buf.ShapeFlags[a],
+                    FlagsB           = buf.ShapeFlags[b],
+                    Cache            = cache,
+                });
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool4 FilterTightAabbBatch4(
+            ref CellNarrowBuffer buf,
+            int4 idxA, int4 idxB,
+            int4 typeA, int4 typeB,
+            bool4 mask,
+            int maxGeoSize)
+        {
+            if (!math.any(mask)) return mask;
+
+            bool4 validA = GatherLocalAabb4(
+                buf.GeometryBlobs, idxA, typeA, maxGeoSize,
+                out FPW4 localMinXA, out FPW4 localMinYA,
+                out FPW4 localMaxXA, out FPW4 localMaxYA);
+            bool4 validB = GatherLocalAabb4(
+                buf.GeometryBlobs, idxB, typeB, maxGeoSize,
+                out FPW4 localMinXB, out FPW4 localMinYB,
+                out FPW4 localMaxXB, out FPW4 localMaxYB);
+
+            FPW4 posXA = SimdGatherHelpers.GatherFPW4(buf.TransformPosX, idxA);
+            FPW4 posYA = SimdGatherHelpers.GatherFPW4(buf.TransformPosY, idxA);
+            FPW4 rotCA = SimdGatherHelpers.GatherFPW4(buf.TransformRotC, idxA);
+            FPW4 rotSA = SimdGatherHelpers.GatherFPW4(buf.TransformRotS, idxA);
+            FPW4 posXB = SimdGatherHelpers.GatherFPW4(buf.TransformPosX, idxB);
+            FPW4 posYB = SimdGatherHelpers.GatherFPW4(buf.TransformPosY, idxB);
+            FPW4 rotCB = SimdGatherHelpers.GatherFPW4(buf.TransformRotC, idxB);
+            FPW4 rotSB = SimdGatherHelpers.GatherFPW4(buf.TransformRotS, idxB);
+
+            TransformAabb4(
+                posXA, posYA, rotCA, rotSA,
+                localMinXA, localMinYA, localMaxXA, localMaxYA,
+                out FPW4 minXA, out FPW4 minYA, out FPW4 maxXA, out FPW4 maxYA);
+            TransformAabb4(
+                posXB, posYB, rotCB, rotSB,
+                localMinXB, localMinYB, localMaxXB, localMaxYB,
+                out FPW4 minXB, out FPW4 minYB, out FPW4 maxXB, out FPW4 maxYB);
+
+            FPW4 speculative = FPW4.Broadcast(PhysicsConstants.SpeculativeDistance);
+            bool4 separated =
+                ToBool4(FPW4.CmpGt(minXB, FPW4.Add(maxXA, speculative))) |
+                ToBool4(FPW4.CmpGt(minXA, FPW4.Add(maxXB, speculative))) |
+                ToBool4(FPW4.CmpGt(minYB, FPW4.Add(maxYA, speculative))) |
+                ToBool4(FPW4.CmpGt(minYA, FPW4.Add(maxYB, speculative)));
+
+            bool4 valid = validA & validB;
+            return mask & ((!valid) | !separated);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool4 GatherLocalAabb4(
+            byte* geometryBlobs,
+            int4 indices,
+            int4 types,
+            int maxGeoSize,
+            out FPW4 minX,
+            out FPW4 minY,
+            out FPW4 maxX,
+            out FPW4 maxY)
+        {
+            bool v0 = TryGetLocalAabb(geometryBlobs, indices.x, types.x, maxGeoSize,
+                out long minX0, out long minY0, out long maxX0, out long maxY0);
+            bool v1 = TryGetLocalAabb(geometryBlobs, indices.y, types.y, maxGeoSize,
+                out long minX1, out long minY1, out long maxX1, out long maxY1);
+            bool v2 = TryGetLocalAabb(geometryBlobs, indices.z, types.z, maxGeoSize,
+                out long minX2, out long minY2, out long maxX2, out long maxY2);
+            bool v3 = TryGetLocalAabb(geometryBlobs, indices.w, types.w, maxGeoSize,
+                out long minX3, out long minY3, out long maxX3, out long maxY3);
+
+            minX = new FPW4(minX0, minX1, minX2, minX3);
+            minY = new FPW4(minY0, minY1, minY2, minY3);
+            maxX = new FPW4(maxX0, maxX1, maxX2, maxX3);
+            maxY = new FPW4(maxY0, maxY1, maxY2, maxY3);
+            return new bool4(v0, v1, v2, v3);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool TryGetLocalAabb(
+            byte* geometryBlobs,
+            int index,
+            int type,
+            int maxGeoSize,
+            out long minX,
+            out long minY,
+            out long maxX,
+            out long maxY)
+        {
+            byte* geo = geometryBlobs + index * maxGeoSize;
+            long* values = (long*)geo;
+            minX = minY = maxX = maxY = 0;
+
+            switch (type)
+            {
+                case (int)ShapeType.Circle:
+                {
+                    long radius = AbsRaw(values[2]);
+                    minX = values[0] - radius;
+                    minY = values[1] - radius;
+                    maxX = values[0] + radius;
+                    maxY = values[1] + radius;
+                    return true;
+                }
+
+                case (int)ShapeType.Capsule:
+                {
+                    long radius = AbsRaw(values[4]);
+                    minX = MinRaw(values[0], values[2]) - radius;
+                    minY = MinRaw(values[1], values[3]) - radius;
+                    maxX = MaxRaw(values[0], values[2]) + radius;
+                    maxY = MaxRaw(values[1], values[3]) + radius;
+                    return true;
+                }
+
+                case (int)ShapeType.Segment:
+                {
+                    minX = MinRaw(values[0], values[2]);
+                    minY = MinRaw(values[1], values[3]);
+                    maxX = MaxRaw(values[0], values[2]);
+                    maxY = MaxRaw(values[1], values[3]);
+                    return true;
+                }
+
+                case (int)ShapeType.Polygon:
+                {
+                    int count = *(int*)(geo + 280);
+                    if (count <= 0 || count > PhysicsConstants.MaxPolygonVertices)
+                        return false;
+
+                    minX = maxX = values[0];
+                    minY = maxY = values[1];
+                    for (int i = 1; i < count; i++)
+                    {
+                        long x = values[i * 2];
+                        long y = values[i * 2 + 1];
+                        minX = MinRaw(minX, x);
+                        minY = MinRaw(minY, y);
+                        maxX = MaxRaw(maxX, x);
+                        maxY = MaxRaw(maxY, y);
+                    }
+
+                    long radius = AbsRaw(*(long*)(geo + 272));
+                    minX -= radius;
+                    minY -= radius;
+                    maxX += radius;
+                    maxY += radius;
+                    return true;
+                }
+
+                case (int)ShapeType.ChainSegment:
+                {
+                    minX = MinRaw(values[2], values[4]);
+                    minY = MinRaw(values[3], values[5]);
+                    maxX = MaxRaw(values[2], values[4]);
+                    maxY = MaxRaw(values[3], values[5]);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void TransformAabb4(
+            in FPW4 posX, in FPW4 posY,
+            in FPW4 rotC, in FPW4 rotS,
+            in FPW4 localMinX, in FPW4 localMinY,
+            in FPW4 localMaxX, in FPW4 localMaxY,
+            out FPW4 minX, out FPW4 minY,
+            out FPW4 maxX, out FPW4 maxY)
+        {
+            TransformPoint4(posX, posY, rotC, rotS, localMinX, localMinY, out FPW4 x00, out FPW4 y00);
+            TransformPoint4(posX, posY, rotC, rotS, localMinX, localMaxY, out FPW4 x01, out FPW4 y01);
+            TransformPoint4(posX, posY, rotC, rotS, localMaxX, localMinY, out FPW4 x10, out FPW4 y10);
+            TransformPoint4(posX, posY, rotC, rotS, localMaxX, localMaxY, out FPW4 x11, out FPW4 y11);
+
+            minX = FPW4.Min(FPW4.Min(x00, x01), FPW4.Min(x10, x11));
+            minY = FPW4.Min(FPW4.Min(y00, y01), FPW4.Min(y10, y11));
+            maxX = FPW4.Max(FPW4.Max(x00, x01), FPW4.Max(x10, x11));
+            maxY = FPW4.Max(FPW4.Max(y00, y01), FPW4.Max(y10, y11));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void TransformPoint4(
+            in FPW4 posX, in FPW4 posY,
+            in FPW4 rotC, in FPW4 rotS,
+            in FPW4 localX, in FPW4 localY,
+            out FPW4 worldX, out FPW4 worldY)
+        {
+            worldX = FPW4.Add(posX, FPW4.Sub(FPW4.Mul(rotC, localX), FPW4.Mul(rotS, localY)));
+            worldY = FPW4.Add(posY, FPW4.Add(FPW4.Mul(rotS, localX), FPW4.Mul(rotC, localY)));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool4 ToBool4(in FPW4 mask)
+        {
+            return new bool4(mask.L0 != 0, mask.L1 != 0, mask.L2 != 0, mask.L3 != 0);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static long MinRaw(long a, long b) => a < b ? a : b;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static long MaxRaw(long a, long b) => a > b ? a : b;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static long AbsRaw(long value) => value < 0 ? -value : value;
+
         /// <summary>
         /// 4-wide FP Sqrt。4 次标量 FP.Sqrt (定点数无硬件 SIMD sqrt), ILP 友好。
         /// <para>功能: CC 批量碰撞中距离计算。Burst 可利用 ILP 交错调度。</para>

@@ -1,0 +1,18 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .codex/locknode-hook.js --workspace current --debug-log .locknode/codex-hook.log",
+            "commandWindows": "node .codex\\locknode-hook.js --workspace current --debug-log .locknode\\codex-hook.log",
+            "async": false,
+            "timeout": 30,
+            "statusMessage": "Checking LockNode locks"
+          }
+        ]
+      }
+    ]
+  }
+}

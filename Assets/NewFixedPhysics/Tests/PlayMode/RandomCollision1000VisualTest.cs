@@ -19,6 +19,25 @@ namespace CustomECS.Physics.PlayModeTests
     public unsafe class RandomCollision1000VisualTest
     {
         const int BodyCount = 2000;
+        // Fast diagnostic switches for this manual stress test.
+#if UNITY_EDITOR
+        const string LogPreferencePrefix = "CustomECS.Physics.PlayModeTests.RandomCollision1000VisualTest.";
+        internal static bool EnableRandomCollisionDiagnostics = LoadLogPreference("AllLogs", true);
+        internal static bool EnableConsoleInfoLogs = LoadLogPreference("InfoLogs", true);
+        internal static bool EnableConsoleWarningLogs = LoadLogPreference("WarningLogs", true);
+        internal static bool EnableCellBodyCountLogs = LoadLogPreference("CellBodyCountLogs", true);
+        internal static bool EnableTraceDocuments = LoadLogPreference("TraceDocuments", true);
+        internal static bool EnableRotationDiagnostics = LoadLogPreference("RotationDiagnostics", true);
+        internal static bool EnableJobCompletionTraceLogs = LoadLogPreference("JobCompletionTraceLogs", true);
+#else
+        internal static bool EnableRandomCollisionDiagnostics = true;
+        internal static bool EnableConsoleInfoLogs = true;
+        internal static bool EnableConsoleWarningLogs = true;
+        internal static bool EnableCellBodyCountLogs = true;
+        internal static bool EnableTraceDocuments = true;
+        internal static bool EnableRotationDiagnostics = true;
+        internal static bool EnableJobCompletionTraceLogs = true;
+#endif
         const float RegionLeft = 2f;
         const float RegionRight = 62f;
         const float RegionBottom = 2f;
@@ -35,6 +54,54 @@ namespace CustomECS.Physics.PlayModeTests
         const string TestSettingsConfigAssetPath = "Assets/NewFixedPhysics/Tests/Setting/PhysicsSettingsConfig.asset";
         const string TraceRelativePathUnderAssets = "NewFixedPhysics/Tests/PlayMode/RandomCollision1000_BroadNarrowTrace.md";
         const string AnalysisRelativePathUnderAssets = "NewFixedPhysics/Tests/PlayMode/RandomCollision1000_BroadNarrowTrace_UnityAnalysis.md";
+
+        internal static bool EffectiveConsoleInfoLogs
+        {
+            get { return EnableRandomCollisionDiagnostics && EnableConsoleInfoLogs; }
+        }
+
+        internal static bool EffectiveConsoleWarningLogs
+        {
+            get { return EnableRandomCollisionDiagnostics && EnableConsoleWarningLogs; }
+        }
+
+        internal static bool EffectiveCellBodyCountLogs
+        {
+            get { return EnableRandomCollisionDiagnostics && EnableCellBodyCountLogs; }
+        }
+
+        internal static bool EffectiveTraceDocuments
+        {
+            get { return EnableRandomCollisionDiagnostics && EnableTraceDocuments; }
+        }
+
+        internal static bool EffectiveRotationDiagnostics
+        {
+            get { return EnableRandomCollisionDiagnostics && EnableRotationDiagnostics; }
+        }
+
+        internal static bool EffectiveJobCompletionTraceLogs
+        {
+            get { return EnableRandomCollisionDiagnostics && EnableJobCompletionTraceLogs; }
+        }
+
+#if UNITY_EDITOR
+        internal static void SaveLogPreferences()
+        {
+            EditorPrefs.SetBool(LogPreferencePrefix + "AllLogs", EnableRandomCollisionDiagnostics);
+            EditorPrefs.SetBool(LogPreferencePrefix + "InfoLogs", EnableConsoleInfoLogs);
+            EditorPrefs.SetBool(LogPreferencePrefix + "WarningLogs", EnableConsoleWarningLogs);
+            EditorPrefs.SetBool(LogPreferencePrefix + "CellBodyCountLogs", EnableCellBodyCountLogs);
+            EditorPrefs.SetBool(LogPreferencePrefix + "TraceDocuments", EnableTraceDocuments);
+            EditorPrefs.SetBool(LogPreferencePrefix + "RotationDiagnostics", EnableRotationDiagnostics);
+            EditorPrefs.SetBool(LogPreferencePrefix + "JobCompletionTraceLogs", EnableJobCompletionTraceLogs);
+        }
+
+        static bool LoadLogPreference(string key, bool defaultValue)
+        {
+            return EditorPrefs.GetBool(LogPreferencePrefix + key, defaultValue);
+        }
+#endif
 
         static readonly FP Dt = FP.FromFloat(1f / 60f);
         static readonly Color NormalColor = new Color(0.1f, 0.9f, 0.25f, 1f);
@@ -239,14 +306,20 @@ namespace CustomECS.Physics.PlayModeTests
 
             while (true)
             {
-                DumpInvalidRotations("PreStep");
+                ApplyRuntimeLoggingSettings();
+                if (EffectiveRotationDiagnostics)
+                    DumpInvalidRotations("PreStep");
                 _world.Step(Dt);
                 _simulationStepIndex++;
-                DumpInvalidRotations("PostStep");
-                WriteTraceSnapshotIfNeeded();
-                LogCellBodyCountsIfNeeded();
+                if (EffectiveRotationDiagnostics)
+                    DumpInvalidRotations("PostStep");
+                if (EffectiveTraceDocuments)
+                    WriteTraceSnapshotIfNeeded();
+                if (EffectiveCellBodyCountLogs)
+                    LogCellBodyCountsIfNeeded();
                 KeepBodiesInsideRegion();
-                DumpInvalidRotations("PostKeepInsideRegion");
+                if (EffectiveRotationDiagnostics)
+                    DumpInvalidRotations("PostKeepInsideRegion");
                 SyncVisuals();
                 UpdateStatsText();
                 yield return null;
@@ -289,10 +362,14 @@ namespace CustomECS.Physics.PlayModeTests
             if (config != null)
             {
                 settings = config.ToPhysicsSettings();
-                UnityEngine.Debug.Log(
-                    $"[RandomCollision1000] Loaded PhysicsSettingsConfig '{config.name}'. " +
-                    $"Grid={settings.GridW}x{settings.GridH}, CellQ16={settings.GridCellSize}, " +
-                    $"JobCompletionLog={settings.EnableJobCompletionLogging}");
+                settings.EnableJobCompletionLogging = EffectiveJobCompletionTraceLogs;
+                if (EffectiveConsoleInfoLogs)
+                {
+                    UnityEngine.Debug.Log(
+                        $"[RandomCollision1000] Loaded PhysicsSettingsConfig '{config.name}'. " +
+                        $"Grid={settings.GridW}x{settings.GridH}, CellQ16={settings.GridCellSize}, " +
+                        $"JobCompletionLog={settings.EnableJobCompletionLogging}");
+                }
             }
             else
             {
@@ -305,7 +382,7 @@ namespace CustomECS.Physics.PlayModeTests
                 settings.EnableContinuous = false;
                 settings.EnableSleep = false;
                 settings.EnableWarmStarting = true;
-                settings.EnableJobCompletionLogging = true;
+                settings.EnableJobCompletionLogging = EffectiveJobCompletionTraceLogs;
                 settings.RestitutionThreshold = FP.FromFloat(0.1f);
             }
 
@@ -313,6 +390,15 @@ namespace CustomECS.Physics.PlayModeTests
 
             PhysicsWorld.CreateInPlace(ref _world, settings);
             _worldCreated = true;
+            ApplyRuntimeLoggingSettings();
+        }
+
+        void ApplyRuntimeLoggingSettings()
+        {
+            if (!_worldCreated)
+                return;
+
+            _world.Settings.EnableJobCompletionLogging = EffectiveJobCompletionTraceLogs;
         }
 
         static void EnsureGridFitsStressRegion(ref PhysicsSettings settings)
@@ -348,12 +434,15 @@ namespace CustomECS.Physics.PlayModeTests
             settings.GridW = Mathf.Max(1, Mathf.CeilToInt(regionWidth / cellSize));
             settings.GridH = Mathf.Max(1, Mathf.CeilToInt(regionHeight / cellSize));
 
-            UnityEngine.Debug.LogWarning(
-                "[RandomCollision1000] PhysicsSettings grid adjusted for stress test. " +
-                $"reason invalid={invalidGrid}, missesRegion={missesRegion}, tooCoarse={tooCoarseForStress}; " +
-                $"old Grid={currentCellCount} cells ({currentWidth:F2}x{currentHeight:F2}, cell={currentCellSize:F3}), " +
-                $"new Grid={settings.GridW}x{settings.GridH}, cell={cellSize:F3}, " +
-                $"targetBodiesPerCell={TargetBodiesPerCellForGrid}.");
+            if (EffectiveConsoleWarningLogs)
+            {
+                UnityEngine.Debug.LogWarning(
+                    "[RandomCollision1000] PhysicsSettings grid adjusted for stress test. " +
+                    $"reason invalid={invalidGrid}, missesRegion={missesRegion}, tooCoarse={tooCoarseForStress}; " +
+                    $"old Grid={currentCellCount} cells ({currentWidth:F2}x{currentHeight:F2}, cell={currentCellSize:F3}), " +
+                    $"new Grid={settings.GridW}x{settings.GridH}, cell={cellSize:F3}, " +
+                    $"targetBodiesPerCell={TargetBodiesPerCellForGrid}.");
+            }
         }
 
         static int FloatToQ16(float value)
@@ -374,8 +463,11 @@ namespace CustomECS.Physics.PlayModeTests
                 Resources.Load<PhysicsSettingsConfig>(PhysicsSettingsConfig.DefaultResourcesPath);
             if (config != null)
             {
-                UnityEngine.Debug.Log(
-                    $"[RandomCollision1000] Loaded PhysicsSettingsConfig from Resources/{PhysicsSettingsConfig.DefaultResourcesPath}.");
+                if (EffectiveConsoleInfoLogs)
+                {
+                    UnityEngine.Debug.Log(
+                        $"[RandomCollision1000] Loaded PhysicsSettingsConfig from Resources/{PhysicsSettingsConfig.DefaultResourcesPath}.");
+                }
                 return config;
             }
 
@@ -383,7 +475,8 @@ namespace CustomECS.Physics.PlayModeTests
             config = AssetDatabase.LoadAssetAtPath<PhysicsSettingsConfig>(TestSettingsConfigAssetPath);
             if (config != null)
             {
-                UnityEngine.Debug.Log($"[RandomCollision1000] Loaded PhysicsSettingsConfig from {TestSettingsConfigAssetPath}.");
+                if (EffectiveConsoleInfoLogs)
+                    UnityEngine.Debug.Log($"[RandomCollision1000] Loaded PhysicsSettingsConfig from {TestSettingsConfigAssetPath}.");
                 return config;
             }
 
@@ -408,13 +501,17 @@ namespace CustomECS.Physics.PlayModeTests
 
                 if (paths.Count > 1)
                 {
-                    UnityEngine.Debug.LogWarning(
-                        $"[RandomCollision1000] Found {paths.Count} PhysicsSettingsConfig assets. " +
-                        $"Using first sorted path: {paths[i]}");
+                    if (EffectiveConsoleWarningLogs)
+                    {
+                        UnityEngine.Debug.LogWarning(
+                            $"[RandomCollision1000] Found {paths.Count} PhysicsSettingsConfig assets. " +
+                            $"Using first sorted path: {paths[i]}");
+                    }
                 }
                 else
                 {
-                    UnityEngine.Debug.Log($"[RandomCollision1000] Loaded PhysicsSettingsConfig from {paths[i]}.");
+                    if (EffectiveConsoleInfoLogs)
+                        UnityEngine.Debug.Log($"[RandomCollision1000] Loaded PhysicsSettingsConfig from {paths[i]}.");
                 }
 
                 return config;
@@ -479,7 +576,8 @@ namespace CustomECS.Physics.PlayModeTests
         {
             int randomSeed = unchecked((int)(DateTime.UtcNow.Ticks ^ Environment.TickCount));
             var random = new System.Random(randomSeed);
-            UnityEngine.Debug.Log($"[RandomCollision1000] Random body seed: {randomSeed}");
+            if (EffectiveConsoleInfoLogs)
+                UnityEngine.Debug.Log($"[RandomCollision1000] Random body seed: {randomSeed}");
 
             float spawnLeft = RegionLeft + 2f;
             float spawnRight = RegionRight - 2f;
@@ -839,8 +937,11 @@ namespace CustomECS.Physics.PlayModeTests
         void DumpInvalidRotations(string stage)
         {
             const int MaxLogsPerStage = 8;
-            if (_rotationDiagnosticLogCount >= 256)
+            if (!EffectiveRotationDiagnostics || !EffectiveConsoleWarningLogs ||
+                _rotationDiagnosticLogCount >= 256)
+            {
                 return;
+            }
 
             int logs = 0;
 
@@ -887,8 +988,11 @@ namespace CustomECS.Physics.PlayModeTests
             bool changed,
             bool rotationChanged)
         {
-            if (_rotationDiagnosticLogCount >= 256)
+            if (!EffectiveRotationDiagnostics || !EffectiveConsoleWarningLogs ||
+                _rotationDiagnosticLogCount >= 256)
+            {
                 return;
+            }
 
             UnityEngine.Debug.LogWarning(
                 $"[RandomCollision1000][RotDiag][{stage}] step={_simulationStepIndex}, " +
@@ -1560,8 +1664,11 @@ namespace CustomECS.Physics.PlayModeTests
 
         void LogCellBodyCountsIfNeeded()
         {
-            if (!_worldCreated || _simulationStepIndex <= 0)
+            if (!EffectiveCellBodyCountLogs || !EffectiveConsoleInfoLogs ||
+                !_worldCreated || _simulationStepIndex <= 0)
+            {
                 return;
+            }
 
             if (_simulationStepIndex == _lastCellBodyCountLogStep)
                 return;
@@ -1677,6 +1784,9 @@ namespace CustomECS.Physics.PlayModeTests
 
         void InitializeTraceDocument()
         {
+            if (!EffectiveTraceDocuments)
+                return;
+
             string relativePath = TraceRelativePathUnderAssets.Replace('/', Path.DirectorySeparatorChar);
             _traceDocumentPath = Path.Combine(Application.dataPath, relativePath);
             string directory = Path.GetDirectoryName(_traceDocumentPath);
@@ -1709,13 +1819,17 @@ namespace CustomECS.Physics.PlayModeTests
             _traceBuilder.AppendLine();
 
             File.WriteAllText(_traceDocumentPath, _traceBuilder.ToString(), Encoding.UTF8);
-            UnityEngine.Debug.Log($"[RandomCollision1000] Broad/narrow trace document: {_traceDocumentPath}");
+            if (EffectiveConsoleInfoLogs)
+                UnityEngine.Debug.Log($"[RandomCollision1000] Broad/narrow trace document: {_traceDocumentPath}");
 
             InitializeAnalysisDocument();
         }
 
         void InitializeAnalysisDocument()
         {
+            if (!EffectiveTraceDocuments)
+                return;
+
             string relativePath = AnalysisRelativePathUnderAssets.Replace('/', Path.DirectorySeparatorChar);
             _analysisDocumentPath = Path.Combine(Application.dataPath, relativePath);
             string directory = Path.GetDirectoryName(_analysisDocumentPath);
@@ -1750,7 +1864,8 @@ namespace CustomECS.Physics.PlayModeTests
             _analysisBuilder.AppendLine();
 
             File.WriteAllText(_analysisDocumentPath, _analysisBuilder.ToString(), Encoding.UTF8);
-            UnityEngine.Debug.Log($"[RandomCollision1000] Unity analysis document: {_analysisDocumentPath}");
+            if (EffectiveConsoleInfoLogs)
+                UnityEngine.Debug.Log($"[RandomCollision1000] Unity analysis document: {_analysisDocumentPath}");
         }
 
         void FinishAnalysisDocument()
@@ -1791,6 +1906,12 @@ namespace CustomECS.Physics.PlayModeTests
 
         void WriteTraceSnapshotIfNeeded()
         {
+            if (!EffectiveTraceDocuments)
+                return;
+
+            if (string.IsNullOrEmpty(_traceDocumentPath))
+                InitializeTraceDocument();
+
             if (string.IsNullOrEmpty(_traceDocumentPath))
                 return;
 
@@ -2611,6 +2732,132 @@ namespace CustomECS.Physics.PlayModeTests
             return min + (float)random.NextDouble() * (max - min);
         }
     }
+
+#if UNITY_EDITOR
+    static class RandomCollision1000LogMenu
+    {
+        const string MenuRoot = "Tools/NewFixedPhysics/RandomCollision1000 Logs/";
+        const string AllLogsPath = MenuRoot + "All Logs";
+        const string InfoLogsPath = MenuRoot + "Info Logs";
+        const string WarningLogsPath = MenuRoot + "Warning Logs";
+        const string CellCountsPath = MenuRoot + "Cell Counts";
+        const string TraceFilesPath = MenuRoot + "Trace Files";
+        const string RotationDiagPath = MenuRoot + "Rotation Diag";
+        const string JobTracePath = MenuRoot + "Job Trace";
+
+        [MenuItem(AllLogsPath)]
+        static void ToggleAllLogs()
+        {
+            RandomCollision1000VisualTest.EnableRandomCollisionDiagnostics =
+                !RandomCollision1000VisualTest.EnableRandomCollisionDiagnostics;
+            RandomCollision1000VisualTest.SaveLogPreferences();
+            UpdateChecks();
+        }
+
+        [MenuItem(AllLogsPath, true)]
+        static bool ValidateAllLogs()
+        {
+            UpdateChecks();
+            return true;
+        }
+
+        [MenuItem(InfoLogsPath)]
+        static void ToggleInfoLogs()
+        {
+            Toggle(ref RandomCollision1000VisualTest.EnableConsoleInfoLogs);
+        }
+
+        [MenuItem(InfoLogsPath, true)]
+        static bool ValidateInfoLogs()
+        {
+            UpdateChecks();
+            return true;
+        }
+
+        [MenuItem(WarningLogsPath)]
+        static void ToggleWarningLogs()
+        {
+            Toggle(ref RandomCollision1000VisualTest.EnableConsoleWarningLogs);
+        }
+
+        [MenuItem(WarningLogsPath, true)]
+        static bool ValidateWarningLogs()
+        {
+            UpdateChecks();
+            return true;
+        }
+
+        [MenuItem(CellCountsPath)]
+        static void ToggleCellCounts()
+        {
+            Toggle(ref RandomCollision1000VisualTest.EnableCellBodyCountLogs);
+        }
+
+        [MenuItem(CellCountsPath, true)]
+        static bool ValidateCellCounts()
+        {
+            UpdateChecks();
+            return true;
+        }
+
+        [MenuItem(TraceFilesPath)]
+        static void ToggleTraceFiles()
+        {
+            Toggle(ref RandomCollision1000VisualTest.EnableTraceDocuments);
+        }
+
+        [MenuItem(TraceFilesPath, true)]
+        static bool ValidateTraceFiles()
+        {
+            UpdateChecks();
+            return true;
+        }
+
+        [MenuItem(RotationDiagPath)]
+        static void ToggleRotationDiag()
+        {
+            Toggle(ref RandomCollision1000VisualTest.EnableRotationDiagnostics);
+        }
+
+        [MenuItem(RotationDiagPath, true)]
+        static bool ValidateRotationDiag()
+        {
+            UpdateChecks();
+            return true;
+        }
+
+        [MenuItem(JobTracePath)]
+        static void ToggleJobTrace()
+        {
+            Toggle(ref RandomCollision1000VisualTest.EnableJobCompletionTraceLogs);
+        }
+
+        [MenuItem(JobTracePath, true)]
+        static bool ValidateJobTrace()
+        {
+            UpdateChecks();
+            return true;
+        }
+
+        static void Toggle(ref bool value)
+        {
+            value = !value;
+            RandomCollision1000VisualTest.SaveLogPreferences();
+            UpdateChecks();
+        }
+
+        static void UpdateChecks()
+        {
+            Menu.SetChecked(AllLogsPath, RandomCollision1000VisualTest.EnableRandomCollisionDiagnostics);
+            Menu.SetChecked(InfoLogsPath, RandomCollision1000VisualTest.EnableConsoleInfoLogs);
+            Menu.SetChecked(WarningLogsPath, RandomCollision1000VisualTest.EnableConsoleWarningLogs);
+            Menu.SetChecked(CellCountsPath, RandomCollision1000VisualTest.EnableCellBodyCountLogs);
+            Menu.SetChecked(TraceFilesPath, RandomCollision1000VisualTest.EnableTraceDocuments);
+            Menu.SetChecked(RotationDiagPath, RandomCollision1000VisualTest.EnableRotationDiagnostics);
+            Menu.SetChecked(JobTracePath, RandomCollision1000VisualTest.EnableJobCompletionTraceLogs);
+        }
+    }
+#endif
 
     [DisallowMultipleComponent]
     public sealed class RandomCollision1000BodyDebugInfo : MonoBehaviour
